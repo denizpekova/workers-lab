@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Scope Command Center</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Scope Command Center</h1>
+      <p id="engagement" class="muted">Open this page from the bot in Telegram.</p>
+    </header>
+
+    <section aria-labelledby="check-h">
+      <h2 id="check-h">Is this target in scope?</h2>
+      <form id="check-form" autocomplete="off">
+        <label for="target">Domain, IP, CIDR or URL</label>
+        <div class="row">
+          <input id="target" name="target" type="text" inputmode="url" maxlength="300" required>
+          <button type="submit">Check</button>
+        </div>
+      </form>
+      <p id="verdict" role="status" aria-live="polite"></p>
+    </section>
+
+    <section aria-labelledby="scope-h">
+      <h2 id="scope-h">Scope</h2>
+      <ul id="scope" class="list"></ul>
+    </section>
+
+    <section aria-labelledby="ms-h">
+      <h2 id="ms-h">Milestones</h2>
+      <ul id="milestones" class="list"></ul>
+    </section>
+
+    <section aria-labelledby="day-h">
+      <h2 id="day-h">Last 24 hours</h2>
+      <p id="last24h" class="muted"></p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
