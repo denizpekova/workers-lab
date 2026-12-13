@@ -1,0 +1,37 @@
+{
+  "id": "WPT-01",
+  "slug": "scope-command-center",
+  "name": "Scope Command Center",
+  "course": "MYO062",
+  "author": {
+    "name": "Deniz Pekova",
+    "github": "denizpekova"
+  },
+  "summary": "Penetration-test engagement command center: scope allow-list with a fail-closed signed check API, rules of engagement with locking, D1 milestones and a daily team digest.",
+  "platforms": [
+    "workers",
+    "tgcloud"
+  ],
+  "features": [
+    "d1",
+    "cron",
+    "callbacks",
+    "endpoints"
+  ],
+  "commands": [
+    "engagement",
+    "scope",
+    "check",
+    "roe",
+    "milestone"
+  ],
+  "dataStored": [
+    "engagements table (name, status, created_by, locked_by) - created_by/locked_by anonymised by /forget",
+    "scope_entries table (kind, value, mode, label, added_by) - added_by anonymised by /forget",
+    "roe table (section text, updated_by) - updated_by anonymised by /forget",
+    "milestones table (title, due_at, status, created_by) - created_by anonymised by /forget",
+    "audit_log table (actor_id, action, target, outcome, created_at) - actor_id set to 0 by /forget, rows deleted after 180 days",
+    "counters rows scope:u:<id> and scope:ip:<ip> (rate limit) - the user's row is deleted by /forget",
+    "tgcloud: same five tables in schema.js (ids anonymised by /forget), kv keys seq:* and admin:ids, cache rl:* (1 minute)"
+  ]
+}

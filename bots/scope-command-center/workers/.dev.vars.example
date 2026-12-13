@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local `wrangler dev`. Never commit .dev.vars.
+TELEGRAM_BOT_TOKEN=REPLACE_WITH_BOTFATHER_TOKEN
+TELEGRAM_WEBHOOK_SECRET=REPLACE_WITH_RANDOM_SECRET
+ADMIN_TOKEN=REPLACE_WITH_ADMIN_SECRET
+
+# HMAC secret for POST /m/scope-command-center/check (empty = the API stays closed)
+SCOPE_CHECK_SECRET=REPLACE_WITH_RANDOM_SECRET
