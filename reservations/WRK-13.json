@@ -5,6 +5,7 @@
   "course": "BGT207",
   "slug": "sentinel-knowledge-assistant",
   "note": "BGT207 WRK-13: Workers AI security knowledge assistant with prompt-injection defenses, source citations, feedback callbacks and D1 rate/audit tracking on Workers and tgcloud.",
-  "status": "reserved",
+  "status": "pr-open",
+  "pr": "https://github.com/keyvanarasteh/workers-lab/pull/98",
   "date": "2026-12-12"
 }

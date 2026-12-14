@@ -1,0 +1,37 @@
+{
+  "id": "WRK-13",
+  "slug": "sentinel-knowledge-assistant",
+  "name": "Sentinel Knowledge Assistant",
+  "course": "BGT207",
+  "author": {
+    "name": "Deniz Pekova",
+    "github": "denizpekova"
+  },
+  "summary": "Security-architecture Q&A bot: BM25 retrieval over curated knowledge pages, Workers AI answers with mandatory source citations, prompt-injection defenses, D1 rate/audit tracking and feedback callbacks on both Workers and Telegram Serverless.",
+  "platforms": [
+    "workers",
+    "tgcloud"
+  ],
+  "features": [
+    "ai",
+    "kv",
+    "d1",
+    "cron",
+    "callbacks",
+    "endpoints",
+    "miniapp",
+    "schedule"
+  ],
+  "commands": [
+    "ask",
+    "sources",
+    "stats"
+  ],
+  "dataStored": [
+    "ska_audit table (user_id, created_at, question hash+length, outcome, source ids, feedback) — 30 days, deleted by /forget",
+    "D1 counters ska:min:<id>, ska:day:<id> (per-user rate limits) — deleted by /forget; ska:ai:global is not personal",
+    "CACHE KV keys ska:a:<question hash> (answer + source ids, 24h TTL, no user id)",
+    "tgcloud: ska_audit and ska_feedback tables, cache rl:/ask: counters — deleted by /forget, cleaned daily"
+  ],
+  "notes": "Question text is never stored. tgcloud has no AI: it quotes the best source. Knowledge index is generated from knowledge/*.md by scripts/build-kb.mjs."
+}

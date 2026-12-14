@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sentinel Knowledge Assistant</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Sentinel Knowledge Assistant</h1>
+    <form id="form">
+      <input id="q" type="text" maxlength="300" placeholder="Ask about security architecture" aria-label="Question" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <p id="status">Open this page from the bot in Telegram.</p>
+    <div id="results"></div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

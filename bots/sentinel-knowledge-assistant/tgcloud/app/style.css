@@ -1,0 +1,7 @@
+body { font: 16px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; color: var(--tg-theme-text-color, #111); background: var(--tg-theme-bg-color, #fff); }
+h1 { font-size: 1.2rem; margin: 0 0 12px; }
+form { display: flex; gap: 8px; }
+input { flex: 1; padding: 10px; font: inherit; }
+button { padding: 10px 14px; font: inherit; }
+.hit { margin-top: 14px; padding-top: 10px; border-top: 1px solid rgba(128, 128, 128, .3); }
+.src { font-size: .85rem; opacity: .7; }
