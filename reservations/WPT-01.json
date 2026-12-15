@@ -5,6 +5,7 @@
   "course": "MYO062",
   "slug": "scope-command-center",
   "note": "MYO062 WPT-01: Engagement scope, rules of engagement and timeline command center with scope-check endpoint, D1 milestones and daily summaries on Workers and tgcloud.",
-  "status": "in-progress",
+  "status": "pr-open",
+  "pr": "https://github.com/keyvanarasteh/workers-lab/pull/109",
   "date": "2026-12-12"
 }
