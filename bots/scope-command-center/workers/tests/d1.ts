@@ -10,7 +10,7 @@ type Bind = null | number | bigint | string;
 interface Sqlite {
   exec(sql: string): void;
   prepare(sql: string): {
-    run(...b: Bind[]): { changes: number | bigint };
+    run(...b: Bind[]): { changes: number | bigint; lastInsertRowid: number | bigint };
     get(...b: Bind[]): unknown;
     all(...b: Bind[]): unknown[];
   };
@@ -28,7 +28,7 @@ export function sqliteD1() {
       bind(...b: unknown[]) { binds = b as Bind[]; return st; },
       async run() {
         const r = sqlite.prepare(sql).run(...binds);
-        return { success: true, meta: { changes: Number(r.changes) } };
+        return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
       },
       async first() { return sqlite.prepare(sql).get(...binds) ?? null; },
       async all() { return { results: sqlite.prepare(sql).all(...binds) }; },
@@ -38,8 +38,16 @@ export function sqliteD1() {
   const db = {
     prepare,
     async batch(stmts: { run(): Promise<unknown> }[]) {
+      // like D1, a batch is one transaction: if a statement fails, none of them stays
       const out = [];
-      for (const s of stmts) out.push(await s.run());
+      sqlite.exec('BEGIN');
+      try {
+        for (const s of stmts) out.push(await s.run());
+        sqlite.exec('COMMIT');
+      } catch (e) {
+        sqlite.exec('ROLLBACK');
+        throw e;
+      }
       return out;
     },
     sqlite,

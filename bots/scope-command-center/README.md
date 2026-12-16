@@ -87,11 +87,12 @@ plus what the platform offers instead of Workers features:
 `POST /m/scope-command-center/check` with body `{"target": "app.example.com"}`.
 
 - Headers: `x-scope-timestamp` (unix seconds, ±5 min) and `x-scope-signature` = hex `HMAC-SHA256(SCOPE_CHECK_SECRET, "<timestamp>.<body>")`.
-- No `SCOPE_CHECK_SECRET` configured → the endpoint is **closed** (401). Bad or stale signature → 401 and no database write.
-- 60 requests per minute per source address (D1 `counters`, no KV).
+- No `SCOPE_CHECK_SECRET` configured → the endpoint is **closed** (401). Bad or stale signature → 401 and no database write: the signature is checked before anything touches D1, so forged traffic cannot burn the limiter or the write quota.
+- **Single use**: a signed request is accepted once. The same signed bytes again within the window get `409` (the signature is held in the D1 `locks` table for twice the window). Two identical calls in the same second therefore need different bodies or timestamps.
+- Limits for verified calls: 10 per minute per source address and 2000 per day for the whole API (D1 `counters`, no KV). A verified call costs about four D1 writes (limiter, daily budget, replay lock, audit row), so 2000 calls stay far below the free daily write quota.
 - Response: `200 {"decision": "in-scope" | "out-of-scope" | "no-scope-configured", "target": "<canonical>"}`;
-  `400` for an invalid target. A caller must treat **anything other than `in-scope` as a refusal**.
-- Every verified call is audited (`actor_id = -1`).
+  `400` for an invalid target, `409` for a replayed request, `429` when a limit is used up. A caller must treat **anything other than `in-scope` as a refusal**.
+- Every verified call is audited (`actor_id = -1`), also when its body is refused (`invalid`). A refused target is logged as `[rejected input]`, never with its text: a pasted URL such as `https://user:pass@host` must not stay in the log.
 
 ## Rules of Engagement (of this bot and of the engagements it manages)
 
@@ -123,7 +124,7 @@ plus what the platform offers instead of Workers features:
 
 The tgcloud twin stores the same five tables in its own database (`schema.js`), `seq:*` counters and `admin:ids` in `kv`, and short-lived rate-limit counters in `cache` (one minute). `/forget` rewrites the user's id to 0 in every table there too.
 
-Engagement data is the team's, so `/forget` anonymises the person rather than deleting shared scope. No KV writes are made by this module.
+Engagement data is the team's, so `/forget` anonymises the person rather than deleting shared scope. The Workers half makes no KV writes; the tgcloud half writes KV only for admin ids and for the rare engagement or milestone id (audit ids are made from the clock, so routine audits cost no KV write).
 
 ## Threat model
 
@@ -135,8 +136,8 @@ Engagement data is the team's, so `/forget` anonymises the person rather than de
 | Smuggled targets (`0x7f.1`, `010.0.0.1`, `3221225985`, URLs with credentials, other schemes) | strict parser rejects ambiguous spellings |
 | Over-broad scope (`0.0.0.0/0`, `10.0.0.0/8`) | minimum prefix /16 (v4) and /48 (v6) |
 | Private space slipped in as "public" | private ranges need the `lab` label; `lab` is refused for public hosts |
-| Forged or replayed API calls | HMAC over timestamp + body, constant-time compare, 5-minute window, closed without a secret |
-| Brute force / flooding of the API | per-IP limit in D1; unauthenticated calls write nothing |
+| Forged or replayed API calls | HMAC over timestamp + body, constant-time compare, 5-minute window, single-use signatures (409 on replay), closed without a secret |
+| Brute force / flooding of the API | signature checked first (forged calls write nothing), then a per-IP limit and a daily budget in D1 |
 | Bot used as an attack platform | no outbound requests to targets, by design |
 | Secrets in the repo | token, webhook secret and `SCOPE_CHECK_SECRET` live only in Worker secrets / `.dev.vars` |
 
@@ -171,5 +172,9 @@ npx tgcloud status
 - Domain matching has no public-suffix list: `*.co.uk` would be accepted, so review wildcard entries.
 - IP/CIDR matching is literal; hostnames are never resolved, so a name and its address must both be listed.
 - Serverless endpoints are callable only from the Mini App; the HMAC-signed API for other tools is a Workers feature.
-- The tgcloud half creates ids with `kv.incr` and opens an engagement with a check-then-insert (no unique index on Serverless); it is built for one admin team, not for concurrent writers.
-- Free-plan limits: no KV writes by this module, one daily cron for the digest, CPU well under 10 ms per update.
+- Milestone lists show 20 per page; `/milestone list <page>` reaches the rest, and the digest and status counts cover all of them.
+- `/roe` is sent as one message per section, so long rules stay under Telegram's 4096-character limit.
+- The daily digest retries a transient send failure up to three times (a short wait between tries); a blocked bot or a bad chat id is not retried.
+- **Workers**: every change and its audit row are one `db.batch` (one transaction), and the lock check is part of the write statement, so a change cannot commit without its audit row or land on an engagement that was locked a moment before. The lock button carries the engagement id, so an old confirmation cannot lock a newer engagement. `/forget` waits for the same user's running command (a short D1 lock) before it anonymises.
+- **tgcloud**: Telegram Serverless has no transactions and no conditional writes, so these guarantees are narrower there: the lock state is re-read right before each write (a lock landing in that gap can still lose), the audit row is written after the change with one retry, `/forget` finishes by retry (every table is attempted and a failure is reported), and the "one open engagement" rule is enforced by a re-check after the insert (the oldest start wins). It is built for one admin team, not for concurrent writers.
+- Free-plan limits: one daily cron for the digest, CPU well under 10 ms per update, no per-request KV write.

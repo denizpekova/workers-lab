@@ -28,9 +28,14 @@ const call = (name, input) =>
 
 const day = (sec) => new Date(sec * 1000).toISOString().slice(0, 10);
 
+// Loads can overlap (the page loads, then a check reloads it); only the newest one may paint, so a slow old answer
+// never overwrites newer data.
+let latest = 0;
 async function load() {
+  const mine = ++latest;
   try {
     const o = await call('overview', {});
+    if (mine !== latest) return;
     $('engagement').textContent = o.engagement
       ? `${o.engagement.name} — ${o.engagement.status}`
       : 'No open engagement: the scope is empty and every target is refused.';
@@ -41,11 +46,18 @@ async function load() {
       o.milestones.map((m) => [m.title, m.status === 'done' ? 'done' : `${day(m.dueAt)}${m.dueAt < now ? ' · overdue' : ''}`]),
       'No milestones.',
     );
+    if (o.milestonesTotal > o.milestones.length) {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = `${o.milestonesTotal - o.milestones.length} more: send /milestone list 2 to the bot.`;
+      $('milestones').append(li);
+    }
     const c = o.last24h.checks;
     $('last24h').textContent =
       `${c['in-scope']} in-scope, ${c['out-of-scope']} out-of-scope, ${c['no-scope-configured']} no-scope checks · ` +
       `${o.last24h.scopeChanges} changes · ${o.last24h.overdue} overdue`;
   } catch (err) {
+    if (mine !== latest) return;
     $('engagement').textContent = err.message === 'Admins only.' ? 'This page is for the engagement admins.' : 'Could not load the overview.';
   }
 }

@@ -18,19 +18,40 @@ export const now = () => Math.floor(Date.now() / 1000);
 const clip = (s, n) => (s == null ? null : String(s).slice(0, n));
 const nextId = (name) => kv.incr(`seq:${name}`, 1);
 
-/** Every target-touching action lands here: who, what, which target, when (MYO062 rule 5). */
+/**
+ * Audit ids are time-ordered numbers made locally, not a `kv.incr` counter: every audited action used to cost a KV
+ * write, which a busy team could spend as its Serverless KV allowance. ms * 1000 stays below 2^53; the counter
+ * starts at a random point so two instances in the same millisecond rarely collide.
+ */
+let auditSeq = Math.floor(Math.random() * 1000);
+const auditId = () => Date.now() * 1000 + (auditSeq++ % 1000);
+
+/** What a refused input is logged as: that it was refused, never the raw text (it may hold credentials). */
+export const REDACTED = '[rejected input]';
+
+/** Every target-touching action lands here: who, what, which target, when (MYO062 rule 5). One retry, then the error is raised. */
 export async function audit(actorId, action, target, outcome, detail) {
-  await db
-    .insert(auditLog)
-    .values({ id: await nextId('audit'), actorId, action, target: clip(target, 300), outcome, detail: clip(detail, 300), createdAt: now() })
-    .run();
+  const row = { actorId, action, target: clip(target, 300), outcome, detail: clip(detail, 300), createdAt: now() };
+  try {
+    await db.insert(auditLog).values({ id: auditId(), ...row }).run();
+  } catch {
+    await db.insert(auditLog).values({ id: auditId(), ...row }).run();
+  }
 }
 
 // ---- engagement ---------------------------------------------------------------------------------------
 
+async function openEngagements() {
+  const rows = [
+    ...(await db.select().from(engagements).where(eq(engagements.status, 'active')).all()),
+    ...(await db.select().from(engagements).where(eq(engagements.status, 'locked')).all()),
+  ];
+  return rows.sort((a, b) => a.id - b.id);
+}
+
+/** The one open engagement. If a race ever left two, the oldest wins, always the same one. */
 export async function openEngagement() {
-  const active = await db.select().from(engagements).where(eq(engagements.status, 'active')).get();
-  return active ?? (await db.select().from(engagements).where(eq(engagements.status, 'locked')).get());
+  return (await openEngagements())[0];
 }
 
 /** The engagement a change applies to; throws when there is none or when it is locked. */
@@ -41,11 +62,27 @@ export async function editableEngagement() {
   return e;
 }
 
+/**
+ * Starts an engagement. Serverless tables have no unique-where index, so the "one open engagement" rule is enforced
+ * by checking again after the insert: when two starts raced, only the oldest survives and the other one is withdrawn.
+ */
 export async function createEngagement(actorId, name) {
-  if (await openEngagement()) throw new UserError('An engagement is already open. Close it first with /engagement close.');
+  const already = () => new UserError('An engagement is already open. Close it first with /engagement close.');
+  if (await openEngagement()) throw already();
   const id = await nextId('engagement');
   await db.insert(engagements).values({ id, name, status: 'active', createdBy: actorId, createdAt: now() }).run();
+  const open = await openEngagements();
+  if (open[0].id !== id) {
+    await db.delete(engagements).where(eq(engagements.id, id)).run();
+    throw already();
+  }
   return id;
+}
+
+/** Re-reads the engagement right before a write: a lock that landed since the caller's read still stops the change. */
+async function assertActive(engagementId) {
+  const e = await db.select().from(engagements).where(eq(engagements.id, engagementId)).get();
+  if (!e || e.status !== 'active') throw new UserError('The engagement is locked. Use /engagement unlock first.');
 }
 
 export async function setEngagementStatus(e, status, actorId) {
@@ -64,6 +101,7 @@ export async function listEntries(engagementId) {
 }
 
 export async function addEntry(engagementId, t, mode, label, actorId) {
+  await assertActive(engagementId);
   const key = entryKey(engagementId, mode, t);
   if (await db.select().from(scopeEntries).where(eq(scopeEntries.key, key)).get()) return false;
   await db
@@ -75,14 +113,21 @@ export async function addEntry(engagementId, t, mode, label, actorId) {
 
 /** Removes the allow and the deny form of a target; returns how many entries were deleted. */
 export async function removeEntry(engagementId, t) {
+  await assertActive(engagementId);
   let n = 0;
+  let failure;
   for (const mode of ['allow', 'deny']) {
     const key = entryKey(engagementId, mode, t);
-    if (await db.select().from(scopeEntries).where(eq(scopeEntries.key, key)).get()) {
-      await db.delete(scopeEntries).where(eq(scopeEntries.key, key)).run();
-      n++;
+    try {
+      if (await db.select().from(scopeEntries).where(eq(scopeEntries.key, key)).get()) {
+        await db.delete(scopeEntries).where(eq(scopeEntries.key, key)).run();
+        n++;
+      }
+    } catch (e) {
+      failure = e; // try the other form too, so a retry of the same command finishes the job
     }
   }
+  if (failure) throw new UserError('The entry could only be partly removed. Send the same /scope remove command again.');
   return n;
 }
 
@@ -105,6 +150,7 @@ export async function getRoe(engagementId) {
 }
 
 export async function setRoe(engagementId, section, body, actorId) {
+  await assertActive(engagementId);
   const key = `${engagementId}:${section}`;
   const set = { body, updatedBy: actorId, updatedAt: now() };
   await db.insert(roe).values({ key, engagementId, section, ...set }).onConflictDoUpdate({ target: roe.key, set }).run();
@@ -113,14 +159,24 @@ export async function setRoe(engagementId, section, body, actorId) {
 // ---- milestones -----------------------------------------------------------------------------------------
 
 export async function addMilestone(engagementId, title, dueAt, actorId) {
+  await assertActive(engagementId);
   const id = await nextId('milestone');
   await db.insert(milestones).values({ id, engagementId, title, dueAt, status: 'open', createdBy: actorId, createdAt: now() }).run();
   return id;
 }
 
+export const MILESTONE_PAGE = 20;
+
 export async function listMilestones(engagementId) {
   const rows = await db.select().from(milestones).where(eq(milestones.engagementId, engagementId)).all();
-  return rows.sort((a, b) => (a.status === b.status ? a.dueAt - b.dueAt : a.status === 'open' ? -1 : 1));
+  return rows.sort((a, b) => (a.status === b.status ? a.dueAt - b.dueAt || a.id - b.id : a.status === 'open' ? -1 : 1));
+}
+
+/** One page of the sorted milestones plus the whole count, so nothing past the page is invisible. */
+export async function milestonePage(engagementId, page = 1) {
+  const all = await listMilestones(engagementId);
+  const from = (Math.max(1, page) - 1) * MILESTONE_PAGE;
+  return { items: all.slice(from, from + MILESTONE_PAGE), total: all.length };
 }
 
 export async function markMilestoneDone(engagementId, id) {
@@ -143,7 +199,7 @@ export async function digestData(at = now()) {
     if (r.action === 'scope.check' && r.outcome in checks) checks[r.outcome]++;
     else if (/^(scope|roe|engagement)\./.test(r.action) && r.outcome === 'ok') scopeChanges++;
   }
-  return { engagement, open: open.slice(0, 20), overdue: open.filter((m) => m.dueAt < at), scopeChanges, checks };
+  return { engagement, open: open.slice(0, 20), openCount: open.length, overdueCount: open.filter((m) => m.dueAt < at).length, scopeChanges, checks };
 }
 
 export async function purgeOldAudit(at = now()) {
@@ -161,11 +217,27 @@ async function anonymiseTable(t, prop, idProp, userId) {
   }
 }
 
+/**
+ * Serverless has no multi-table transaction, so this is made to be finished by a retry: every table is attempted even
+ * if one fails, the work is idempotent (rows already at 0 no longer match), and a failure is raised at the end so
+ * /forget does not claim success while an id is left behind.
+ */
 export async function anonymise(userId) {
-  await anonymiseTable(auditLog, 'actorId', 'id', userId);
-  await anonymiseTable(scopeEntries, 'addedBy', 'key', userId);
-  await anonymiseTable(roe, 'updatedBy', 'key', userId);
-  await anonymiseTable(milestones, 'createdBy', 'id', userId);
-  await anonymiseTable(engagements, 'createdBy', 'id', userId);
-  await anonymiseTable(engagements, 'lockedBy', 'id', userId);
+  const steps = [
+    [auditLog, 'actorId', 'id'],
+    [scopeEntries, 'addedBy', 'key'],
+    [roe, 'updatedBy', 'key'],
+    [milestones, 'createdBy', 'id'],
+    [engagements, 'createdBy', 'id'],
+    [engagements, 'lockedBy', 'id'],
+  ];
+  let failed = 0;
+  for (const [t, prop, idProp] of steps) {
+    try {
+      await anonymiseTable(t, prop, idProp, userId);
+    } catch {
+      failed++;
+    }
+  }
+  if (failed) throw new UserError('Some of your data could not be erased yet. Send /forget again to finish.');
 }

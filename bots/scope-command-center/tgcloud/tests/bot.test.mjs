@@ -10,6 +10,8 @@ const { default: overview } = await import('../tgcloud/endpoints/overview.js');
 const { default: digest } = await import('../tgcloud/tasks/digest.js');
 const { default: cleanup } = await import('../tgcloud/tasks/cleanup.js');
 const { buildDigest } = await import('../tgcloud/lib/digest.js');
+const { anonymise, createEngagement, digestData, openEngagement } = await import('../tgcloud/lib/store.js');
+const { cache } = await import('sdk');
 
 const ADMIN = 42;
 const OUTSIDER = 7;
@@ -107,7 +109,7 @@ test('locking freezes scope and RoE until unlocked, and every step is audited', 
   const ask = await say('/roe lock');
   assert.match(ask, /Lock the engagement/);
   assert.equal((await db.select().from(engagements).all())[0].status, 'active'); // nothing locked before the button
-  await press('roe:lock');
+  await press(`roe:lock:${(await db.select().from(engagements).all())[0].id}`);
   assert.equal((await db.select().from(engagements).all())[0].status, 'locked');
   await say('/scope add second.test');
   await say('/roe set reporting changed');
@@ -214,4 +216,102 @@ test('daily digest: counts, overdue milestones, and delivery to the admin ids on
   assert.match(buildDigest({ engagement: null, open: [], overdue: [], scopeChanges: 0, checks: {} }), /refused/);
   assert.equal(queued.length, 0);
   assert.ok(calls.length > 0);
+});
+
+test('a stale lock button cannot lock a newer engagement', async () => {
+  await say('/engagement new First');
+  const oldId = (await db.select().from(engagements).all())[0].id;
+  await say('/engagement close');
+  await say('/engagement new Second');
+  await press(`roe:lock:${oldId}`);
+  const second = (await db.select().from(engagements).all()).find((e) => e.name === 'Second');
+  assert.equal(second.status, 'active');
+});
+
+test('a rejected target is logged as refused, never with its credentials', async () => {
+  await say('/engagement new Acme');
+  await say('/check https://admin:hunter2@acme.test/');
+  await say('/scope add https://admin:hunter2@acme.test/');
+  const log = await actions();
+  assert.ok(log.some((r) => r.outcome === 'invalid'));
+  assert.ok(log.every((r) => !/hunter2|admin:/.test(String(r.target))));
+});
+
+test('audit ids come from the clock, not from a KV counter, so routine audits cost no KV write', async () => {
+  await say('/engagement new Acme');
+  const before = await kv.get('seq:audit');
+  await say('/check example.com');
+  await say('/check example.org');
+  assert.equal(await kv.get('seq:audit'), before);
+  const ids = (await actions()).map((r) => r.id);
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('two engagement starts that race leave exactly one open engagement', async () => {
+  const results = await Promise.allSettled([createEngagement(ADMIN, 'A'), createEngagement(ADMIN, 'B')]);
+  assert.ok(results.some((r) => r.status === 'fulfilled'));
+  const open = (await db.select().from(engagements).all()).filter((e) => e.status === 'active');
+  assert.equal(open.length, 1);
+  assert.equal((await openEngagement()).id, open[0].id);
+});
+
+test('long RoE text is sent as several messages, each under the Telegram limit', async () => {
+  await say('/engagement new Acme');
+  for (const s of ['in_scope', 'out_of_scope', 'reporting']) await say(`/roe set ${s} ${'x'.repeat(1400)}`);
+  const before = sent().length;
+  await bot.message(msg('/roe'));
+  const parts = sent().slice(before);
+  assert.ok(parts.length >= 3);
+  assert.ok(parts.every((p) => String(p.text).length < 4096));
+});
+
+test('milestones past the first page stay reachable, and the digest counts all of them', async () => {
+  await say('/engagement new Acme');
+  const e = await openEngagement();
+  for (let i = 1; i <= 25; i++) {
+    await db.insert(milestones).values({ id: 100 + i, engagementId: e.id, title: `Task ${i}`, dueAt: 4_000_000_000 + i, status: 'open', createdBy: ADMIN, createdAt: 1 }).run();
+  }
+  assert.match(await say('/milestone list'), /Page 1\/2/);
+  assert.match(await say('/milestone list 2'), /Task 25/);
+  const data = await digestData();
+  assert.equal(data.openCount, 25);
+  assert.equal(data.open.length, 20);
+  const o = await overview({}, { initData: { user: { id: ADMIN } } });
+  assert.equal(o.milestonesTotal, 25);
+  assert.equal(o.milestones.length, 20);
+});
+
+test('/forget also clears the user-keyed request counters in the cache', async () => {
+  await cache.incr(`rl:msg:${ADMIN}`, 1, { ttl: 60 });
+  await cache.incr(`rl:cb:${ADMIN}`, 1, { ttl: 60 });
+  await say('/forget');
+  await press('forget:confirm');
+  assert.equal(await cache.get(`rl:msg:${ADMIN}`), null);
+  assert.equal(await cache.get(`rl:cb:${ADMIN}`), null);
+});
+
+test('forget is finished by a retry: a failing table does not stop the others, and the failure is reported', async () => {
+  await say('/engagement new Acme');
+  await say('/scope add acme.test');
+  await say('/check acme.test');
+  const realInsert = db.insert.bind(db);
+  let broke = true;
+  db.insert = (t) => (broke && t === scopeEntries ? { values: () => ({ onConflictDoUpdate: () => ({ run: async () => { throw new Error('down'); } }) }) } : realInsert(t));
+  await assert.rejects(() => anonymise(ADMIN), /again/);
+  assert.equal((await actions()).filter((r) => r.actorId === ADMIN).length, 0); // the audit table was still done
+  broke = false;
+  db.insert = realInsert;
+  await anonymise(ADMIN); // the retry finishes the rest
+  assert.equal((await db.select().from(scopeEntries).all()).filter((r) => r.addedBy === ADMIN).length, 0);
+});
+
+test('a digest send is retried after a transient failure but not after a permanent one', async () => {
+  await say('/engagement new Acme');
+  let n = 0;
+  await digest({}, 1, async () => { if (++n < 3) throw new Error('502 Bad Gateway'); });
+  assert.equal(n, 3);
+  n = 0;
+  await digest({}, 1, async () => { n++; throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { code: 403 }); });
+  assert.equal(n, 1);
 });

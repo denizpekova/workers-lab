@@ -73,3 +73,20 @@ test('private and lab space needs the explicit lab label, and only that', () => 
   assert.throws(() => validateEntry(pub, 'lab'), /private/);
   validateEntry(pub, 'public'); // must not throw
 });
+
+test('an IPv6 address that wraps a private IPv4 one is judged as that IPv4 address', () => {
+  for (const wrapped of ['::ffff:10.0.0.1', '::ffff:a00:1', '::10.0.0.1', '64:ff9b::192.168.1.1']) {
+    const t = parseTarget(wrapped);
+    assert.equal(t.kind, 'ip', wrapped);
+    assert.ok(!t.value.includes(':'), wrapped);
+    assert.equal(isPrivateTarget(t), true, wrapped);
+    assert.throws(() => validateEntry(t, 'public'), /lab/, wrapped);
+  }
+  assert.equal(parseTarget('::ffff:203.0.113.7').value, '203.0.113.7');
+  assert.equal(parseTarget('::ffff:10.0.0.0/120').value, '10.0.0.0/24');
+  assert.throws(() => parseTarget('::ffff:0:0/96'), /too broad/);
+});
+
+test('a URL with a port above 65535 is not a target', () => {
+  for (const bad of ['https://app.example.com:99999', 'http://app.example.com:65536/x']) assert.throws(() => parseTarget(bad), /Invalid URL/, bad);
+});

@@ -7,7 +7,7 @@ export function buildDigest(d, at = Math.floor(Date.now() / 1000)) {
   if (!d.engagement) return '<b>Daily summary</b>\nNo open engagement; the scope is empty and every target is refused.';
   const lines = [
     `<b>Daily summary — ${escapeHtml(d.engagement.name)}</b> (${d.engagement.status})`,
-    `Open milestones: ${d.open.length}, overdue: ${d.overdue.length}`,
+    `Open milestones: ${d.openCount}, overdue: ${d.overdueCount}`,
   ];
   for (const m of d.open.slice(0, 10)) {
     lines.push(`• #${m.id} ${escapeHtml(m.title)} — ${day(m.dueAt)}${m.dueAt < at ? ' (OVERDUE)' : ''}`);

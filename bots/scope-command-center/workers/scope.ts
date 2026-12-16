@@ -47,6 +47,19 @@ function cidrRange(base: bigint, v: 4 | 6, len: number): Range {
   return { v, start, end: start | ((1n << host) - 1n) };
 }
 
+const NAT64 = 0x0064ff9bn << 64n;
+
+/**
+ * An IPv6 address that only wraps an IPv4 one (`::ffff:a.b.c.d`, the deprecated `::a.b.c.d`, NAT64 `64:ff9b::a.b.c.d`)
+ * is judged as that IPv4 address, so `::ffff:10.0.0.1` can never pass as public space.
+ */
+function embeddedV4(n: bigint): bigint | null {
+  const high = n >> 32n;
+  const low = n & 0xffffffffn;
+  if (high === 0xffffn || high === NAT64 || (high === 0n && n > 1n)) return low;
+  return null;
+}
+
 function splitCidr(text: string): { ip: NonNullable<ReturnType<typeof parseIp>>; len: number } {
   const [base = '', lenText = '', ...rest] = text.split('/');
   if (rest.length || !/^\d{1,3}$/.test(lenText)) throw bad('Invalid CIDR.');
@@ -54,6 +67,13 @@ function splitCidr(text: string): { ip: NonNullable<ReturnType<typeof parseIp>>;
   const ip = parseIp(base);
   const len = Number(lenText);
   if (!ip || len > (ip.v === 4 ? 32 : 128)) throw bad('Invalid CIDR.');
+  if (ip.v === 6) {
+    const low = embeddedV4(ip.n);
+    if (low !== null) {
+      if (len < 96 + MIN_V4_PREFIX) throw bad('CIDR too broad (IPv4-mapped).');
+      return { ip: { v: 4, n: low } as typeof ip, len: len - 96 };
+    }
+  }
   return { ip, len };
 }
 
@@ -101,6 +121,8 @@ export function parseTarget(raw: string, opts: { allowWildcard?: boolean } = {})
   if (text.includes(':')) {
     const ip = parseIp(text);
     if (!ip || ip.v !== 6) throw bad('Invalid IPv6 address.');
+    const low = embeddedV4(ip.n);
+    if (low !== null) return { kind: 'ip', value: ipToString(low, 4), wildcard: false };
     return { kind: 'ip', value: ipToString(ip.n, 6), wildcard: false };
   }
 
